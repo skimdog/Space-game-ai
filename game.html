@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sky Dodge</title>
+  <style>
+    :root {
+      --bg: #020617;
+      --panel: #0b1220;
+      --text: #dbeafe;
+      --accent: #38bdf8;
+      --danger: #f87171;
+      --good: #34d399;
+      --line: #1e293b;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle at top, #111827 0%, var(--bg) 62%);
+      font-family: "Segoe UI", Tahoma, sans-serif;
+      color: var(--text);
+      padding: 1rem;
+    }
+
+    .wrap {
+      width: min(700px, 100%);
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: 0 14px 30px rgba(2, 6, 23, 0.45);
+      overflow: hidden;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.9rem 1rem;
+      border-bottom: 1px solid var(--line);
+      background: #111a2f;
+    }
+
+    .stats {
+      display: flex;
+      gap: 1rem;
+      font-weight: 600;
+      font-size: 0.95rem;
+    }
+
+    .controls {
+      display: flex;
+      gap: 0.5rem;
+    }
+
+    button {
+      border: 0;
+      border-radius: 10px;
+      padding: 0.55rem 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+      color: white;
+      background: var(--accent);
+    }
+
+    button.secondary { background: #475569; }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: linear-gradient(180deg, #071123 0%, #0b1b32 100%);
+    }
+
+    .instructions {
+      border-top: 1px solid var(--line);
+      padding: 0.85rem 1rem 1rem;
+      font-size: 0.92rem;
+      line-height: 1.45;
+    }
+
+    .instructions strong { color: #f8fafc; }
+
+    .key {
+      border: 1px solid #334155;
+      background: #0f172a;
+      border-radius: 6px;
+      padding: 0.05rem 0.4rem;
+      font-size: 0.83rem;
+      font-family: Consolas, monospace;
+    }
+
+    .hint {
+      color: #93c5fd;
+      margin-top: 0.4rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header class="topbar">
+      <div class="stats">
+        <div>Score: <span id="score">0</span></div>
+        <div>Best: <span id="best">0</span></div>
+        <div>Level: <span id="level">1</span></div>
+      </div>
+      <div class="controls">
+        <button id="startBtn">Start</button>
+        <button id="restartBtn" class="secondary">Restart</button>
+      </div>
+    </header>
+
+    <canvas id="game" width="700" height="420" aria-label="Sky Dodge game area"></canvas>
+
+    <section class="instructions">
+      <strong>How to play:</strong> Move your ship left and right to dodge falling meteors.
+      Use <span class="key">A</span>/<span class="key">D</span> or
+      <span class="key">&larr;</span>/<span class="key">&rarr;</span>. Press <span class="key">Space</span> to shoot lasers.
+      On touch devices, tap left or right side of the game area.
+      <div class="hint">You gain points over time and for destroying meteors. Meteors gradually speed up with level progression. Collide once and it is game over. Press Restart to try again.</div>
+    </section>
+  </main>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const levelEl = document.getElementById('level');
+    const startBtn = document.getElementById('startBtn');
+    const restartBtn = document.getElementById('restartBtn');
+
+    const W = canvas.width;
+    const H = canvas.height;
+    const STORAGE_KEY = 'sky_dodge_best';
+
+    let bestScore = Number(localStorage.getItem(STORAGE_KEY) || 0);
+    bestEl.textContent = bestScore;
+
+    const state = {
+      running: false,
+      gameOver: false,
+      score: 0,
+      level: 1,
+      meteorTimer: 0,
+      meteorInterval: 1200,
+      speedBase: 1.4,
+      player: {
+        x: W / 2 - 22,
+        y: H - 54,
+        w: 44,
+        h: 30,
+        speed: 5.5,
+        dir: 0,
+      },
+      meteors: [],
+      bullets: [],
+      shootCooldown: 0,
+      lastTs: 0,
+    };
+
+    function resetGame() {
+      state.running = false;
+      state.gameOver = false;
+      state.score = 0;
+      state.level = 1;
+      state.meteorTimer = 0;
+      state.meteorInterval = 1200;
+      state.speedBase = 1.4;
+      state.meteors = [];
+      state.bullets = [];
+      state.shootCooldown = 0;
+      state.lastTs = 0;
+      state.player.x = W / 2 - state.player.w / 2;
+      state.player.dir = 0;
+      updateUI();
+      draw();
+    }
+
+    function startGame() {
+      if (state.running) return;
+      if (state.gameOver) {
+        resetGame();
+      }
+      state.running = true;
+      requestAnimationFrame(loop);
+    }
+
+    function spawnMeteor() {
+      const size = 18 + Math.random() * 24;
+      state.meteors.push({
+        x: Math.random() * (W - size),
+        y: -size,
+        w: size,
+        h: size,
+        speed: state.speedBase + Math.random() * 1.2 + state.level * 0.22,
+      });
+    }
+
+    function shoot() {
+      if (!state.running || state.shootCooldown > 0) return;
+      state.bullets.push({
+        x: state.player.x + state.player.w / 2 - 3,
+        y: state.player.y - 12,
+        w: 6,
+        h: 14,
+        speed: 9.2,
+      });
+      state.shootCooldown = 140;
+    }
+
+    function update(dtMs) {
+      const dt = dtMs / 16.67;
+
+      state.player.x += state.player.dir * state.player.speed * dt;
+      state.player.x = Math.max(0, Math.min(W - state.player.w, state.player.x));
+      state.shootCooldown = Math.max(0, state.shootCooldown - dtMs);
+
+      state.meteorTimer += dtMs;
+      if (state.meteorTimer >= state.meteorInterval) {
+        state.meteorTimer = 0;
+        spawnMeteor();
+      }
+
+      for (const m of state.meteors) {
+        m.y += m.speed * dt;
+      }
+      state.meteors = state.meteors.filter(m => m.y < H + m.h);
+
+      for (const b of state.bullets) {
+        b.y -= b.speed * dt;
+      }
+      state.bullets = state.bullets.filter(b => b.y + b.h > 0);
+
+      for (let bi = state.bullets.length - 1; bi >= 0; bi--) {
+        const b = state.bullets[bi];
+        for (let mi = state.meteors.length - 1; mi >= 0; mi--) {
+          const m = state.meteors[mi];
+          if (b.x < m.x + m.w && b.x + b.w > m.x && b.y < m.y + m.h && b.y + b.h > m.y) {
+            state.bullets.splice(bi, 1);
+            state.meteors.splice(mi, 1);
+            state.score += 5;
+            break;
+          }
+        }
+      }
+
+      const p = state.player;
+      for (const m of state.meteors) {
+        if (p.x < m.x + m.w && p.x + p.w > m.x && p.y < m.y + m.h && p.y + p.h > m.y) {
+          state.running = false;
+          state.gameOver = true;
+          if (state.score > bestScore) {
+            bestScore = state.score;
+            localStorage.setItem(STORAGE_KEY, String(bestScore));
+          }
+          updateUI();
+          return;
+        }
+      }
+
+      state.score += dtMs * 0.01;
+      const nextLevel = Math.floor(state.score / 15) + 1;
+      if (nextLevel !== state.level) {
+        state.level = nextLevel;
+        state.meteorInterval = Math.max(500, 1200 - (state.level - 1) * 45);
+        state.speedBase = 1.4 + (state.level - 1) * 0.24;
+      }
+
+      updateUI();
+    }
+
+    function updateUI() {
+      scoreEl.textContent = Math.floor(state.score);
+      bestEl.textContent = bestScore;
+      levelEl.textContent = state.level;
+    }
+
+    function drawShip(p) {
+      ctx.fillStyle = '#0ea5e9';
+      ctx.beginPath();
+      ctx.moveTo(p.x + p.w / 2, p.y);
+      ctx.lineTo(p.x + p.w, p.y + p.h);
+      ctx.lineTo(p.x, p.y + p.h);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#0369a1';
+      ctx.fillRect(p.x + p.w / 2 - 4, p.y + p.h - 8, 8, 8);
+    }
+
+    function drawMeteor(m) {
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(m.x + m.w / 2, m.y + m.h / 2, m.w / 2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = '#b91c1c';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(m.x + m.w / 2 - 2, m.y + m.h / 2 - 2, m.w / 4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    function drawBullet(b) {
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(b.x + 2, b.y - 4, 2, 4);
+    }
+
+    function drawOverlay() {
+      if (state.running) return;
+
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.fillStyle = 'white';
+      ctx.textAlign = 'center';
+
+      ctx.font = '700 34px Segoe UI';
+      ctx.fillText(state.gameOver ? 'Game Over' : 'Sky Dodge', W / 2, H / 2 - 30);
+
+      ctx.font = '500 18px Segoe UI';
+      if (state.gameOver) {
+        ctx.fillText(`Final Score: ${Math.floor(state.score)}`, W / 2, H / 2 + 5);
+        ctx.fillText('Press Restart to play again', W / 2, H / 2 + 35);
+      } else {
+        ctx.fillText('Press Start to begin', W / 2, H / 2 + 15);
+      }
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, W, H);
+
+      // Subtle lane markers to help orientation without cluttering visuals.
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1;
+      for (let i = 1; i < 7; i++) {
+        const x = (W / 7) * i;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, H);
+        ctx.stroke();
+      }
+
+      drawShip(state.player);
+      for (const b of state.bullets) drawBullet(b);
+      for (const m of state.meteors) drawMeteor(m);
+      drawOverlay();
+    }
+
+    function loop(ts) {
+      if (!state.running) {
+        draw();
+        return;
+      }
+
+      if (!state.lastTs) state.lastTs = ts;
+      const dt = Math.min(40, ts - state.lastTs);
+      state.lastTs = ts;
+
+      update(dt);
+      draw();
+
+      if (state.running) requestAnimationFrame(loop);
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a') state.player.dir = -1;
+      if (e.key === 'ArrowRight' || e.key.toLowerCase() === 'd') state.player.dir = 1;
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        if (!state.running) {
+          startGame();
+        } else {
+          shoot();
+        }
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      const left = e.key === 'ArrowLeft' || e.key.toLowerCase() === 'a';
+      const right = e.key === 'ArrowRight' || e.key.toLowerCase() === 'd';
+      if ((left && state.player.dir < 0) || (right && state.player.dir > 0)) {
+        state.player.dir = 0;
+      }
+    });
+
+    canvas.addEventListener('pointerdown', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      state.player.dir = x < rect.width / 2 ? -1 : 1;
+    });
+
+    window.addEventListener('pointerup', () => {
+      state.player.dir = 0;
+    });
+
+    startBtn.addEventListener('click', startGame);
+    restartBtn.addEventListener('click', () => {
+      resetGame();
+      startGame();
+    });
+
+    resetGame();
+  </script>
+</body>
+</html>
